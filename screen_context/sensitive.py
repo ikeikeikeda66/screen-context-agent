@@ -8,6 +8,11 @@ phone numbers and dates rarely match. Only the category is counted, never the co
 at least two of name, ID, password, phone, postal code and address columns, one of them name, ID
 or password, followed by at least two rows with IDs, e-mail addresses, masked values, phone
 numbers, postal codes or addresses. A login form has the labels but not the rows, so it is kept.
+
+`api_key` (#107) drops a frame that shows an API key, access token or private key: known provider
+prefixes, PEM private key headers, or a high-entropy secret value next to an API-key/secret/token
+assignment, CLI flag, Authorization header or interactive prompt. Placeholders and code references
+are kept.
 """
 import re
 from .pii import ADDRESS, phone
@@ -99,13 +104,140 @@ def account_list(text):
     return False
 
 
-DETECTORS = {"card_number": card_number, "my_number": my_number, "account_list": account_list}
+# --- API keys and secrets (#107) ---------------------------------------------------------------
+
+PRIVATE_KEY_HEADER = re.compile(r"-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----")
+PREFIXED_SECRET = re.compile(
+    r"(?<![A-Za-z0-9_-])(?:"
+    r"sk-ant-api\d*-([A-Za-z0-9_-]{20,})"
+    r"|sk-(?:proj|svcacct|admin)-([A-Za-z0-9_-]{20,})"
+    r"|sk-([A-Za-z0-9]{20,})"
+    r"|[sr]k_(?:live|test)_([A-Za-z0-9]{16,})"
+    r"|AIza([0-9A-Za-z_-]{30,})"
+    r"|ya29\.([0-9A-Za-z_-]{20,})"
+    r"|(?:AKIA|ASIA|ABIA|ACCA)([0-9A-Z]{16})"
+    r"|gh[pousr]_([A-Za-z0-9]{20,})"
+    r"|github_pat_([A-Za-z0-9_]{20,})"
+    r"|glpat-([A-Za-z0-9_-]{20,})"
+    r"|xox[baprs]-([0-9A-Za-z-]{10,})"
+    r"|hf_([A-Za-z0-9]{20,})"
+    r"|gsk_([A-Za-z0-9]{20,})"
+    r"|pplx-([A-Za-z0-9]{20,})"
+    r"|npm_([A-Za-z0-9]{20,})"
+    r"|pypi-([A-Za-z0-9_-]{20,})"
+    r"|sbp_([A-Za-z0-9]{20,})"
+    r"|SG\.([A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})"
+    r"|tvly-([A-Za-z0-9_-]{16,})"
+    r"|lin_api_([A-Za-z0-9]{20,})"
+    r"|r8_([A-Za-z0-9]{20,})"
+    r"|dop_v1_([a-f0-9]{32,})"
+    r"|PMAK-([a-f0-9]{20,}-[a-f0-9]{20,})"
+    r")(?![A-Za-z0-9_-])"
+)
+SECRET_ASSIGN = re.compile(
+    r"(?i)(?<![A-Za-z0-9_])"
+    r"(?:[A-Za-z0-9_.-]*[_.-])?"
+    r"(?:api[_-]?key|apikey|api[_-]?secret|api[_-]?token|secret[_-]?key|"
+    r"access[_-]?key(?:[_-]?id)?|secret[_-]?access[_-]?key|client[_-]?secret|"
+    r"auth[_-]?token|access[_-]?token|refresh[_-]?token|bearer[_-]?token|"
+    r"private[_-]?key|signing[_-]?secret|webhook[_-]?secret|app[_-]?secret|"
+    r"encryption[_-]?key|master[_-]?key|personal[_-]?access[_-]?token|"
+    r"token|secret)"
+    r"[\"']?\s*[:=]\s*[\"']?([^\s\"'`,;]+)"
+)
+SECRET_FLAG_OR_HEADER = re.compile(
+    r"(?i)(?:"
+    r"--(?:api[_-]?key|apikey|secret[_-]?key|access[_-]?token|auth[_-]?token|bearer[_-]?token|client[_-]?secret|token)(?:\s+|=)"
+    r"|(?:authorization\s*:\s*)?bearer\s+"
+    r"|(?:x-api-key|x-goog-api-key|api-key|x-auth-token)\s*:\s*"
+    r")[\"']?([^\s\"'`,;]+)"
+)
+SECRET_PROMPT = re.compile(
+    r"(?:API\s*キー|シークレット\s*キー|アクセス\s*トークン|認証\s*トークン|"
+    r"(?i:(?<![A-Za-z0-9])(?:api[\s_-]?key|secret[\s_-]?key|access[\s_-]?key|access[\s_-]?token|auth[\s_-]?token|bearer[\s_-]?token|client[\s_-]?secret|private[\s_-]?key)(?![A-Za-z0-9])))"
+)
+PROMPT_SAME_LINE = re.compile(
+    SECRET_PROMPT.pattern + r"[^\n:=：]{0,30}[:=：]\s*[\"']?([^\s\"'`,;]+)"
+)
+PROMPT_NEXT_LINE = re.compile(r"^\s*(?:[>$?›❯:]\s*)?[\"']?([^\s\"'`,;]+)[\"']?\s*$")
+
+SECRET_CHARS = re.compile(r"[A-Za-z0-9._~+/=-]+")
+CAMEL_IDENTIFIER = re.compile(r"[A-Za-z][a-z]+(?:[A-Z][a-z]+)+")
+CODE_ATTR_PREFIX = re.compile(r"^(?:os|sys|env|process|config|settings|self|this|ctx|req|res|app|cls)\.")
+FILE_EXT = re.compile(r"\.(?:pem|key|crt|cer|pub|json|ya?ml|toml|txt|env|py|js|ts|sh|cfg|conf|ini)$", re.I)
+PLACEHOLDER_STOPWORDS = frozenset({
+    "your", "example", "sample", "dummy", "placeholder", "changeme",
+    "replace", "insert", "paste", "todo", "fake", "mock", "demo",
+})
+PLACEHOLDER_VOCAB = PLACEHOLDER_STOPWORDS | frozenset({
+    "api", "key", "secret", "token", "auth", "access", "client", "private", "public",
+    "openai", "anthropic", "gemini", "google", "aws", "github", "gitlab", "stripe", "slack",
+    "here", "value", "env", "var", "name", "id", "v1", "v2", "test", "dev", "prod", "my",
+    "with", "the", "new", "real", "actual", "personal", "project", "service", "account",
+})
+
+
+def _is_placeholder_parts(value):
+    parts = [p for p in re.split(r"[-_./]+", value.casefold()) if p]
+    if len(parts) < 2: return False
+    return any(p in PLACEHOLDER_STOPWORDS for p in parts) or all(p in PLACEHOLDER_VOCAB for p in parts)
+
+
+def _looks_like_secret_value(raw):
+    value = raw.strip().strip("\"'`,;")
+    if not 12 <= len(value) <= 512 or not SECRET_CHARS.fullmatch(value): return False
+    if value.startswith(("/", "./", "../", "~")) or "://" in value: return False
+    if "/" in value and FILE_EXT.search(value): return False
+    if CODE_ATTR_PREFIX.match(value) or _is_placeholder_parts(value): return False
+    if len(set(value)) < 6: return False
+    has_lower = any("a" <= c <= "z" for c in value)
+    has_upper = any("A" <= c <= "Z" for c in value)
+    has_digit = any("0" <= c <= "9" for c in value)
+    if (has_lower or has_upper) and has_digit:
+        return True
+    if has_lower and has_upper and not has_digit:
+        if "." in value or "_" in value: return False
+        if len(value) < 20 or len(set(value)) < 10: return False
+        uppers = sum("A" <= c <= "Z" for c in value)
+        lowers = sum("a" <= c <= "z" for c in value)
+        if uppers < 4 or lowers < 4: return False
+        if CAMEL_IDENTIFIER.fullmatch(value) and uppers * 4 <= len(value): return False
+        return True
+    return False
+
+
+def api_key(text):
+    """True when `text` shows a provider-prefixed API key/token, a PEM private key header, or a
+    secret-like value next to an API-key/secret/token assignment, CLI flag, header or prompt."""
+    if not text: return False
+    if PRIVATE_KEY_HEADER.search(text): return True
+    for match in PREFIXED_SECRET.finditer(text):
+        body = next(g for g in match.groups() if g is not None)
+        if len(set(body)) >= 5 and not _is_placeholder_parts(body):
+            return True
+    for pattern in (SECRET_ASSIGN, SECRET_FLAG_OR_HEADER, PROMPT_SAME_LINE):
+        for match in pattern.finditer(text):
+            if _looks_like_secret_value(match.group(1)):
+                return True
+    lines = text.splitlines()
+    for i, line in enumerate(lines):
+        if not SECRET_PROMPT.search(line): continue
+        for j in range(i + 1, min(i + 3, len(lines))):
+            if not lines[j].strip(): continue
+            match = PROMPT_NEXT_LINE.match(lines[j])
+            if match and _looks_like_secret_value(match.group(1)):
+                return True
+            break
+    return False
+
+
+DETECTORS = {"card_number": card_number, "my_number": my_number, "account_list": account_list, "api_key": api_key}
 
 
 def enabled(policy):
-    """The detectors a policy turns on. `account_list` has its own key so that it reaches
-    policy.json files written before it existed."""
-    return policy["sensitive_detectors"] + policy["sensitive_tables"]
+    """The detectors a policy turns on. Newer rules have their own keys so that they reach
+    policy.json files written before they existed."""
+    return policy["sensitive_detectors"] + policy["sensitive_tables"] + policy["sensitive_secrets"]
 
 
 def detect(text, enabled):

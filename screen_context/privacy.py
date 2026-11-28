@@ -19,7 +19,7 @@ def denied(policy, record, profile="full"):
     if not app or app in {x.casefold() for x in apps}: return True
     title = record.get("window_title") or record.get("title") or ""
     if SELF_TITLE in title: return True
-    if any(re.search(p, title) for p in policy["denied_title_patterns"] + policy.get("sensitive_title_patterns", [])): return True
+    if any(re.search(p, title) for p in policy["denied_title_patterns"] + policy.get("sensitive_title_patterns", []) + policy.get("sensitive_secret_title_patterns", [])): return True
     text = (record.get("ocr_text") or record.get("text") or "") + "\n" + title
     urls = [(m.group(1).casefold(), m.group(2) or "") for m in URL.finditer(text)]
     if any(re.search(p, domain + path) for p in policy.get("sensitive_url_patterns", []) for domain, path in urls): return True
