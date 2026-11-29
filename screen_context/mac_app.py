@@ -91,6 +91,19 @@ class MenuController(NSObject):
     def refresh(self):
         lang = self.lang()
         paused = (self.settings.root / "paused").exists()
+        # The indexer is polled here, so a crashed one is restarted (up to 3 times in 10 minutes).
+        state = self.workers.poll().get("index", "stopped") if self.workers else self.indexer_note
+        from .desktop import schema_status
+        indexer_title = (schema_status(self.settings.root / "index-status.json", lang) if state == "running" else None) or t("menu.indexer." + state, lang)
+        interval = self.settings.capture_interval()
+        try: saved = self.settings.language()
+        except ValueError: saved = "system"
+        login_available = self.login is not None
+        login_on = bool(launch.login_enabled(self.login))
+        snapshot = (lang, paused, login_available, login_on, indexer_title, interval, saved)
+        if getattr(self, "_last_refresh", None) == snapshot:
+            return
+        self._last_refresh = snapshot
         self.item.button().setTitle_(t("menu.title.paused" if paused else "menu.title.recording", lang))
         self.today_item.setTitle_(t("menu.open_today", lang))
         self.delete_parent.setTitle_(t("menu.delete", lang))
@@ -100,19 +113,12 @@ class MenuController(NSObject):
         self.language_parent.setTitle_(t("menu.language", lang))
         self.quit_item.setTitle_(t("menu.quit", lang))
         self.login_item.setTitle_(t("menu.login", lang))
-        self.login_item.setEnabled_(self.login is not None)
-        self.login_item.setState_(int(launch.login_enabled(self.login)))
-        # The indexer is polled here, so a crashed one is restarted (up to 3 times in 10 minutes).
-        state = self.workers.poll().get("index", "stopped") if self.workers else self.indexer_note
-        from .desktop import schema_status
-        message = schema_status(self.settings.root / "index-status.json", lang) if state == "running" else None
-        self.indexer_item.setTitle_(message or t("menu.indexer." + state, lang))
-        interval = self.settings.capture_interval()
+        self.login_item.setEnabled_(login_available)
+        self.login_item.setState_(int(login_on))
+        self.indexer_item.setTitle_(indexer_title)
         for item in self.interval_items:
             item.setTitle_(interval_label(item.tag(), lang))
             item.setState_(int(item.tag() == interval))
-        try: saved = self.settings.language()
-        except ValueError: saved = "system"
         for item in self.language_items:
             choice = CHOICES[item.tag()]
             item.setTitle_(t("language." + choice, lang))
