@@ -19,8 +19,12 @@ DEFAULT_POLICY = {
     "sensitive_detectors": ["card_number", "my_number"],
     # Tables of accounts (name, ID, password columns), #65. Same detectors as above.
     "sensitive_tables": ["account_list"],
+    # API keys, tokens and private keys (#107). Same detectors as above.
+    "sensitive_secrets": ["api_key"],
     "sensitive_apps": ["com.apple.AddressBook"],
     "sensitive_title_patterns": [r"(?i)\bcheckout\b|payment details|billing information|お支払い(方法|手続き|情報)|ご注文手続き|レジに進む"],
+    # Editor or terminal windows open on .env files (#107). Templates such as .env.example stay allowed.
+    "sensitive_secret_title_patterns": [r"(?i)(?<![A-Za-z0-9_.-])\.env(?!\.(?:example|sample|template|dist|schema)(?![A-Za-z0-9_.-]))(?:rc|(?:\.[A-Za-z0-9_-]+)*)(?![A-Za-z0-9_.-])"],
     "sensitive_url_patterns": [r"(?i)/(checkout|payment|billing)(?:[/?#]|$)"],
     # Signals within 5 OCR lines of each other ("name+phone:3" sets another window). See pii.py.
     "pii_combinations": ["name+address", "name+phone", "name+dob", "name+email"],
@@ -141,11 +145,11 @@ class Settings:
         for key, values in result.items():
             if not isinstance(values, list) or any(not isinstance(x, str) or not x for x in values):
                 raise ValueError(f"Invalid policy: {key}")
-        for key in ("denied_title_patterns", "sensitive_title_patterns", "sensitive_url_patterns"):
+        for key in ("denied_title_patterns", "sensitive_title_patterns", "sensitive_secret_title_patterns", "sensitive_url_patterns"):
             for pattern in result[key]: re.compile(pattern)
         from .pii import parse
         from .sensitive import DETECTORS
         parse(result["pii_combinations"])
-        for key in ("sensitive_detectors", "sensitive_tables"):
+        for key in ("sensitive_detectors", "sensitive_tables", "sensitive_secrets"):
             if set(result[key]) - set(DETECTORS): raise ValueError(f"Invalid policy: {key}")
         return result, origin

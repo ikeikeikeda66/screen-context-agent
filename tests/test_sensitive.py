@@ -7,7 +7,8 @@ from test_core import settings, add, change
 from screen_context import store
 from screen_context.capture import spool
 from screen_context.indexer import drain
-from screen_context.sensitive import account_list, card_number, detect, enabled, my_number, my_number_check_digit
+from screen_context.sensitive import account_list, api_key, card_number, detect, enabled, my_number, my_number_check_digit
+from screen_context.privacy import denied
 from screen_context.service import Service
 
 
@@ -133,9 +134,175 @@ def test_policy_files_written_before_the_rule_still_get_it(settings):
     data = json.loads(path.read_text(encoding="utf-8"))
     del data["sensitive_tables"]
     path.write_text(json.dumps(data), encoding="utf-8")
-    assert enabled(settings.policy()) == ["card_number", "my_number", "account_list"]
+    assert enabled(settings.policy()) == ["card_number", "my_number", "account_list", "api_key"]
     change(settings, sensitive_tables=["passport"])
     with pytest.raises(ValueError, match="sensitive_tables"): settings.policy()
+
+
+# --- .env windows and API keys / secrets (#107): synthetic dummy values only -------------------
+
+@pytest.mark.parametrize("title", [
+    ".env",
+    ".env — my-project",
+    "● .env — my-project",
+    "my-project – .env",
+    ".env.local — my-project",
+    ".env.production — my-project",
+    ".env.development.local — my-project",
+    ".envrc — zsh",
+    "vim .env",
+    "nano /workspace/app/.env.staging",
+    "[.env] — Editor",
+])
+def test_env_window_titles_are_excluded_before_capture(settings, title):
+    assert denied(settings.policy(), {"app_bundle": "com.microsoft.VSCode", "window_title": title})
+    assert spool(settings, Image.new("RGB", (100, 100)), dict(app_bundle="com.microsoft.VSCode", app_name="Code", window_title=title, display_id="1")) is None
+    assert not list((settings.root / "spool").iterdir())
+
+
+def test_capture_loop_never_captures_an_env_window(settings, monkeypatch):
+    from screen_context import capture
+    captured = []
+    class FakeBackend:
+        def foreground(self): return {"app_bundle": "com.microsoft.VSCode", "app_name": "Code", "window_title": ".env — my-project", "display_id": "1"}
+        def idle_seconds(self): return 0
+        def capture(self, front):
+            captured.append(front)
+            return Image.new("RGB", (100, 100)), {}
+    monkeypatch.setattr(capture, "backend", lambda: FakeBackend())
+    assert capture.run(settings, once=True) == {"status": "excluded"}
+    assert captured == [] and not list((settings.root / "spool").iterdir())
+
+
+@pytest.mark.parametrize("title", [
+    ".env.example — my-project",
+    ".env.sample — my-project",
+    ".env.template — my-project",
+    ".env.dist — my-project",
+    ".env.schema — my-project",
+    "my.env — my-project",
+    ".environment — my-project",
+    "dotenv — GitHub",
+    "pyenv — Terminal",
+    "app.py — my-project",
+])
+def test_env_templates_and_other_titles_are_not_excluded(settings, title):
+    assert not denied(settings.policy(), {"app_bundle": "com.microsoft.VSCode", "window_title": title})
+
+
+def test_env_title_rule_reaches_old_policy_files_and_can_be_turned_off(settings):
+    path = settings.root / "policy.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["sensitive_secret_title_patterns"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert denied(settings.policy(), {"app_bundle": "com.microsoft.VSCode", "window_title": ".env — repo"})
+    add(settings, "PORT=3000", app="com.microsoft.VSCode", title=".env — repo")
+    assert Service(settings, "full").search_screen_history("PORT")["count"] == 0
+    change(settings, sensitive_secret_title_patterns=[])
+    assert not denied(settings.policy(), {"app_bundle": "com.microsoft.VSCode", "window_title": ".env — repo"})
+    change(settings, sensitive_secret_title_patterns=["("])
+    with pytest.raises(re.error): settings.policy()
+
+
+# Synthetic tokens are assembled at runtime so static secret scanners do not flag test literals.
+@pytest.mark.parametrize("text", [
+    "sk-" + "proj-a1B2c3D4e5F6g7H8i9J0k1L2m3N4",
+    "sk-" + "a1B2c3D4e5F6g7H8i9J0k1L2",
+    "sk-" + "ant-api03-a1B2c3D4e5F6g7H8i9J0k1L2m3N4",
+    "sk_" + "live_a1B2c3D4e5F6g7H8i9J0",
+    "AIza" + "SyB9c8D7e6F5g4H3i2J1k0L9m8N7o6P5q4R",
+    "AKIA" + "Q2W3E4R5T6Y7U8I9",
+    "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4",
+    "github_" + "pat_11ABCDEFG0123456789_a1B2c3D4e5F6g7H8",
+    "xoxb" + "-1234567890-9876543210-AbCdEfGhIjKlMnOp",
+    "hf_" + "a1B2c3D4e5F6g7H8i9J0k1L2",
+    "-----BEGIN " + "PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj",
+    "-----BEGIN " + "OPENSSH PRIVATE KEY-----",
+    "$ export MY_SERVICE_API_KEY=a8f3k9d2m4p7q1w5e8r0",
+    '$env:GEMINI_API_KEY = "a8f3k9d2m4p7q1w5e8r0"',
+    "C:\\> set OPENAI_API_KEY=a8f3k9d2m4p7q1w5e8r0",
+    "STRIPE_SECRET_KEY=a8f3k9d2m4p7q1w5e8r0",
+    "CLIENT_SECRET=9f86d081884c7d659a2feaa0c55ad015",
+    "GITHUB_TOKEN=a8f3k9d2m4p7q1w5e8r0",
+    '{"api_key": "a8f3k9d2m4p7q1w5e8r0"}',
+    "mycli login --api-key a8f3k9d2m4p7q1w5e8r0",
+    "mycli --token=a8f3k9d2m4p7q1w5e8r0",
+    'curl -H "Authorization: Bearer a8f3k9d2m4p7q1w5e8r0" https://api.example.com',
+    "X-API-Key: a8f3k9d2m4p7q1w5e8r0",
+    "Enter your API key: a8f3k9d2m4p7q1w5e8r0",
+    "APIキーを入力してください: a8f3k9d2m4p7q1w5e8r0",
+    "Enter your API key:\n> a8f3k9d2m4p7q1w5e8r0",
+    "APIキーを入力してください：\n9f86d081884c7d659a2feaa0c55ad015",
+    "$ echo $OPENAI_API_KEY\n9f86d081884c7d659a2feaa0c55ad015",
+    "API_KEY=AbCdEfGhIjKlMnOpQrStUvWx",
+])
+def test_api_keys_and_secrets_are_found(text):
+    assert api_key(text)
+
+
+@pytest.mark.parametrize("text", [
+    "sk-xxxxxxxxxxxxxxxxxxxxxxxx",
+    "sk-proj-your-openai-api-key-here",
+    "OPENAI_API_KEY=your-api-key-here",
+    "OPENAI_API_KEY=<YOUR_API_KEY>",
+    "API_KEY=REPLACE_ME_WITH_KEY",
+    "Authorization: Bearer YOUR_ACCESS_TOKEN",
+    "API_KEY=example_token_123456",
+    'api_key = os.environ.get("OPENAI_API_KEY")',
+    "const apiKey = process.env.OPENAI_API_KEY",
+    "api_key = config.api_key_v2",
+    "apiKey: DefaultApiKeyResolver",
+    'headers = {"Authorization": f"Bearer {token}"}',
+    "export OPENAI_API_KEY=${OPENAI_API_KEY}",
+    "API_KEY=$MY_API_KEY",
+    "API_KEY=••••••••••••••••",
+    "API_KEY=****************",
+    "APIキーを入力してください:\n••••••••••••",
+    "MAX_TOKENS=4096",
+    "API_KEY_PATH=/etc/secrets/key.pem",
+    "export PATH=/usr/local/bin:$PATH",
+    "export NODE_ENV=production",
+    "TOKEN_LIMIT=123456789012",
+    "Payment API reference https://docs.example.com/api/payments",
+    "Set the OPENAI_API_KEY environment variable before running.",
+    "APIキーを設定してください\n設定画面を開きます",
+])
+def test_placeholders_and_code_are_not_api_keys(text):
+    assert not api_key(text)
+
+
+def test_api_keys_are_dropped_by_default_and_never_stored(settings):
+    secret = "a8f3k9d2m4p7q1w5e8r0"
+    assert frame(settings, f"$ export MY_API_KEY={secret}", title="Terminal")["excluded"] == 1
+    assert stored(settings) == (0, {"api_key": 1})
+    assert not list((settings.root / "spool").iterdir()) and not list((settings.root / "images").iterdir())
+    assert secret not in (settings.root / "history.db").read_bytes().decode("latin-1")
+    change(settings, sensitive_secrets=[])
+    assert frame(settings, f"$ export MY_API_KEY={secret}", title="Terminal")["indexed"] == 1
+
+
+def test_sensitive_secrets_reaches_old_policy_files_and_validates(settings):
+    path = settings.root / "policy.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    del data["sensitive_secrets"]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert "api_key" in enabled(settings.policy())
+    change(settings, sensitive_secrets=["passport"])
+    with pytest.raises(ValueError, match="sensitive_secrets"): settings.policy()
+
+
+def test_api_key_rescan_and_ui_skip_labels(settings):
+    from screen_context import rescan, ui_views
+    secret = "sk-" + "proj-a1B2c3D4e5F6g7H8i9J0k1L2m3N4"
+    change(settings, sensitive_secrets=[])
+    assert frame(settings, f"export OPENAI_API_KEY={secret}", title="Terminal")["indexed"] == 1
+    change(settings, sensitive_secrets=["api_key"])
+    drops, redactions = rescan.scan(settings)
+    assert list(drops.values()) == ["api_key"] and redactions == {}
+    rescan.apply(settings, drops, redactions)
+    assert stored(settings)[0] == 0
+    assert "possible API key or secret" in ui_views.skipped(ui_views.Text("en"), {"api_key": 2})
+    assert "API キーやシークレットの可能性" in ui_views.skipped(ui_views.Text("ja"), {"api_key": 2})
 
 
 # --- secure input (#16): counted as a skip, never stored, no database created by the skip -----
