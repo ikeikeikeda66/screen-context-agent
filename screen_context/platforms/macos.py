@@ -105,5 +105,9 @@ class Backend:
             dest = Quartz.CGImageDestinationCreateWithData(data, "public.png", 1, None)
             Quartz.CGImageDestinationAddImage(dest, cg, None)
             if not Quartz.CGImageDestinationFinalize(dest): raise RuntimeError("PNG encoding failed")
-            image = Image.open(io.BytesIO(bytes(data))).convert("RGB")
+            # Avoid bytes(NSMutableData), which leaks the backing buffer in PyObjC (#109).
+            buf = bytearray(len(data))
+            data.getBytes_length_(buf, len(data))
+            with Image.open(io.BytesIO(buf)) as raw:
+                image = raw.convert("RGB")
         return image, {"display_id": "foreground-window"}
