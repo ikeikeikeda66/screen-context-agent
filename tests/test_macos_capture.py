@@ -93,3 +93,46 @@ def test_load_secure_input_raises_when_carbon_cannot_be_loaded(monkeypatch):
     monkeypatch.setattr(ctypes.cdll, "LoadLibrary", unavailable)
     with pytest.raises(OSError):
         macos.load_secure_input()
+
+
+def test_capture_reads_png_via_getBytes_without_bytes_conversion(monkeypatch):
+    import io
+    from PIL import Image
+
+    buf = io.BytesIO()
+    Image.new("RGBA", (8, 6), (10, 20, 30, 255)).save(buf, "PNG")
+    png_bytes = buf.getvalue()
+
+    class FakeNSMutableData:
+        def __len__(self): return len(png_bytes)
+        def __bytes__(self): raise AssertionError("bytes(NSMutableData) leaks in PyObjC")
+        def getBytes_length_(self, out, length):
+            assert length == len(png_bytes)
+            out[:length] = png_bytes
+
+    class FakeWindow(Window):
+        def owningApplication(self): return SimpleNamespace(bundleIdentifier=lambda: "com.apple.finder")
+
+    fake_filt = SimpleNamespace(
+        pointPixelScale=lambda: 1,
+        contentRect=lambda: SimpleNamespace(size=SimpleNamespace(width=8, height=6)),
+    )
+    fake_cfg = SimpleNamespace(
+        setWidth_=lambda w: None,
+        setHeight_=lambda h: None,
+        setShowsCursor_=lambda s: None,
+    )
+    monkeypatch.setattr(macos.sck, "shareable_content", lambda: SimpleNamespace(windows=lambda: [FakeWindow(42, "Desktop", "com.apple.finder")]))
+    monkeypatch.setattr(macos.sck, "SCContentFilter", SimpleNamespace(alloc=lambda: SimpleNamespace(initWithDesktopIndependentWindow_=lambda w: fake_filt)))
+    monkeypatch.setattr(macos.sck, "SCStreamConfiguration", SimpleNamespace(alloc=lambda: SimpleNamespace(init=lambda: fake_cfg)))
+    monkeypatch.setattr(macos.sck, "_sync", lambda cb: "fake_cg")
+    monkeypatch.setattr(macos, "NSMutableData", SimpleNamespace(data=lambda: FakeNSMutableData()))
+    monkeypatch.setattr(macos.Quartz, "CGImageDestinationCreateWithData", lambda d, t, c, o: "dest")
+    monkeypatch.setattr(macos.Quartz, "CGImageDestinationAddImage", lambda dest, cg, o: None)
+    monkeypatch.setattr(macos.Quartz, "CGImageDestinationFinalize", lambda dest: True)
+
+    adapter = macos.Backend.__new__(macos.Backend)
+    image, meta = adapter.capture({"app_bundle": "com.apple.finder", "window_title": "Desktop", "window_id": 42})
+    assert image.mode == "RGB"
+    assert image.size == (8, 6)
+    assert meta == {"display_id": "foreground-window"}
