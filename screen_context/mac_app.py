@@ -93,12 +93,14 @@ class MenuController(NSObject):
         paused = (self.settings.root / "paused").exists()
         # The indexer is polled here, so a crashed one is restarted (up to 3 times in 10 minutes).
         state = self.workers.poll().get("index", "stopped") if self.workers else self.indexer_note
+        from .desktop import schema_status
+        indexer_title = (schema_status(self.settings.root / "index-status.json", lang) if state == "running" else None) or t("menu.indexer." + state, lang)
         interval = self.settings.capture_interval()
         try: saved = self.settings.language()
         except ValueError: saved = "system"
         login_available = self.login is not None
         login_on = bool(launch.login_enabled(self.login))
-        snapshot = (lang, paused, login_available, login_on, state, interval, saved)
+        snapshot = (lang, paused, login_available, login_on, indexer_title, interval, saved)
         if getattr(self, "_last_refresh", None) == snapshot:
             return
         self._last_refresh = snapshot
@@ -113,7 +115,7 @@ class MenuController(NSObject):
         self.login_item.setTitle_(t("menu.login", lang))
         self.login_item.setEnabled_(login_available)
         self.login_item.setState_(int(login_on))
-        self.indexer_item.setTitle_(t("menu.indexer." + state, lang))
+        self.indexer_item.setTitle_(indexer_title)
         for item in self.interval_items:
             item.setTitle_(interval_label(item.tag(), lang))
             item.setState_(int(item.tag() == interval))
